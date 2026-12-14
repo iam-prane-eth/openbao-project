@@ -1,0 +1,510 @@
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: tclopenbaonamespacevalidator
+spec:
+  crd:
+    spec:
+      names:
+        kind: TCLOpenbaoNamespaceValidator
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            allowed_membership_types:
+              type: array
+              items:
+                type: string
+            allowed_engine_types:
+              type: array
+              items:
+                type: string
+            required_path_verbs:
+              type: array
+              items:
+                type: string
+            allowed_transit_key_types:
+              type: array
+              items:
+                type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package tclopenbaonamespacevalidator
+
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          name := input.review.object.metadata.name
+          # Lowercase alphanumeric only: subset of Kubernetes RFC 1123 DNS subdomain
+          # (metadata.name must be lowercase) plus metrics constraints (no '-' / '_').
+          pattern := "^[a-z0-9]+$"
+          not re_match(pattern, name)
+          msg := sprintf("Invalid Value: metadata.name '%v' is invalid. Allowed: lowercase letters and numbers only (Kubernetes RFC 1123). Not allowed: uppercase, hyphens, underscores, or other special characters.", [name])
+        }
+
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          membership := input.review.object.spec.memberships[i]
+          msg := is_valid_membership_name(membership, i)
+        }
+
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          membership := input.review.object.spec.memberships[i]
+          membership.name
+          is_user_membership(membership)
+          pattern := "^[a-zA-Z0-9][a-zA-Z0-9._%+-]*@[a-zA-Z0-9][a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+          not re_match(pattern, membership.name)
+          msg := sprintf("Invalid Value: memberships[%d].name '%v' must be a valid email address. Any email domain is accepted.", [i, membership.name])
+        }
+
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          memberships := input.review.object.spec.memberships
+          all_names := {name | name := memberships[_].name}          
+          duplicate_names := {name |
+            name := all_names[_]
+            name_count := count([n | n := memberships[_].name; n == name])
+            name_count > 1
+          }
+          count(duplicate_names) > 0
+          msg := sprintf("Invalid Value: found duplicate membership names: %v", [duplicate_names])
+        }
+
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          membership := input.review.object.spec.memberships[i]
+          msg := is_valid_membership_type(membership, i)
+        }
+
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          member :=  input.review.object.spec.memberships[i]
+          not member.engines
+          msg := sprintf("Required Field: 'memberships[%d].engines' is missing.", [i])
+        }
+
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          msg := is_valid_engine_type(engine, i, j)
+        }
+
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "kv"
+          not engine.paths
+          msg := sprintf("Required Field: 'memberships[%d].engines[%d].paths' is missing for kv engine.", [i, j])
+        }
+
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "transit"
+          engine.paths
+          msg := sprintf("Invalid Value: 'memberships[%d].engines[%d].paths' is not allowed on a transit engine. Use keys instead.", [i, j])
+        }
+
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "kv"
+          engine.keys
+          msg := sprintf("Invalid Value: 'memberships[%d].engines[%d].keys' is not allowed on a kv engine. Use paths instead.", [i, j])
+        }
+
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "kv"
+          path := engine.paths[k]
+          msg := is_valid_engine_path_name(path, i, j, k)
+        }
+
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "kv"
+          path := engine.paths[k]
+          msg := is_valid_engine_path_verbs(path, i, j, k)
+        }
+
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "transit"
+          key := engine.keys[k]
+          msg := is_valid_transit_key_name(key, i, j, k)
+        }
+
+        # Transit key names are namespace-scoped in OpenBao. Declaring the same name under
+        # two memberships with different keyConfig (e.g. asymmetric vs symmetric) is unsafe.
+        # Uniqueness is required across the whole CR. Access is still shared: every transit
+        # membership gets transit/keys/* and encrypt|decrypt|/* policy, not only keys they list.
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          all_key_names := [name |
+            eng := input.review.object.spec.memberships[_].engines[_]
+            eng.type == "transit"
+            name := eng.keys[_].name
+            name
+          ]
+          duplicate_names := {name |
+            name := all_key_names[_]
+            name_count := count([n | n := all_key_names[_]; n == name])
+            name_count > 1
+          }
+          count(duplicate_names) > 0
+          msg := sprintf("Invalid Value: transit key names must be unique across all memberships; found duplicates: %v", [duplicate_names])
+        }
+
+        # Duplicate KV path names within a single membership (same mount listed twice).
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "kv"
+          engine.paths
+          path_names := [name | name := engine.paths[_].name; name]
+          duplicate_names := {name |
+            name := path_names[_]
+            name_count := count([n | n := path_names[_]; n == name])
+            name_count > 1
+          }
+          count(duplicate_names) > 0
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d] has duplicate path names: %v", [i, j, duplicate_names])
+        }
+
+        # derived and convergentEncryption are optional; when omitted the controller defaults both to false.
+        # keyType is optional when keyConfig is present 
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "transit"
+          key := engine.keys[k]
+          key.keyConfig
+          key.keyConfig.keyType
+          valid_types := input.parameters.allowed_transit_key_types
+          not count({t | t := valid_types[_]; t == key.keyConfig.keyType}) > 0
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].keys[%d].keyConfig.keyType value '%v' is incorrect. Expected one of: %v", [i, j, k, key.keyConfig.keyType, valid_types])
+        }
+
+        # convergentEncryption requires derived — symmetric keys only (asymmetric types have their own rules).
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "transit"
+          key := engine.keys[k]
+          key.keyConfig
+          key.keyConfig.keyType
+          symmetric_convergent_types := ["aes128-gcm96", "aes256-gcm96", "chacha20-poly1305", "xchacha20-poly1305"]
+          count({t | t := symmetric_convergent_types[_]; t == key.keyConfig.keyType}) > 0
+          key.keyConfig.convergentEncryption == true
+          not key.keyConfig.derived == true
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].keys[%d].keyConfig.convergentEncryption requires derived to be true.", [i, j, k])
+        }
+
+        # ECDSA and RSA asymmetric key types do not support derived or convergent encryption in OpenBao.
+        # ed25519 is the exception among asymmetric types — it supports derived (see OpenBao transit docs).
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "transit"
+          key := engine.keys[k]
+          key.keyConfig
+          key.keyConfig.keyType
+          asymmetric_no_derived := ["ecdsa-p256", "ecdsa-p384", "ecdsa-p521", "rsa-2048", "rsa-3072", "rsa-4096"]
+          count({t | t := asymmetric_no_derived[_]; t == key.keyConfig.keyType}) > 0
+          key.keyConfig.derived == true
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].keys[%d].keyConfig.derived must be false for keyType '%v'. ECDSA and RSA asymmetric keys do not support derivation in OpenBao.", [i, j, k, key.keyConfig.keyType])
+        }
+
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "transit"
+          key := engine.keys[k]
+          key.keyConfig
+          key.keyConfig.keyType
+          asymmetric_no_derived := ["ecdsa-p256", "ecdsa-p384", "ecdsa-p521", "rsa-2048", "rsa-3072", "rsa-4096"]
+          count({t | t := asymmetric_no_derived[_]; t == key.keyConfig.keyType}) > 0
+          key.keyConfig.convergentEncryption == true
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].keys[%d].keyConfig.convergentEncryption must be false for keyType '%v'. ECDSA and RSA asymmetric keys do not support convergent encryption in OpenBao.", [i, j, k, key.keyConfig.keyType])
+        }
+
+        # ed25519 supports derived (OpenBao UI shows Derived checkbox) but not convergentEncryption.
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "transit"
+          key := engine.keys[k]
+          key.keyConfig
+          key.keyConfig.keyType == "ed25519"
+          key.keyConfig.convergentEncryption == true
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].keys[%d].keyConfig.convergentEncryption must be false for keyType 'ed25519'. Only symmetric keys support convergent encryption.", [i, j, k])
+        }
+
+        # exportable is one-way in OpenBao — cannot be set back to false once true.
+        violation[{"msg": msg}] {
+          input.review.operation == "UPDATE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "transit"
+          key := engine.keys[k]
+          key.keyConfig
+          key.keyConfig.exportable == false
+          old_key := old_transit_key(input.review.oldObject, i, j, key.name)
+          old_key.keyConfig.exportable == true
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].keys[%d].keyConfig.exportable cannot be set to false once enabled (OpenBao one-way).", [i, j, k])
+        }
+
+        # Immutable keyConfig fields cannot change after the key is declared in the CR.
+        violation[{"msg": msg}] {
+          input.review.operation == "UPDATE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "transit"
+          key := engine.keys[k]
+          key.keyConfig
+          key.keyConfig.keyType
+          old_key := old_transit_key(input.review.oldObject, i, j, key.name)
+          old_key.keyConfig.keyType
+          key.keyConfig.keyType != old_key.keyConfig.keyType
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].keys[%d].keyConfig.keyType cannot be changed after key '%v' is provisioned.", [i, j, k, key.name])
+        }
+
+        violation[{"msg": msg}] {
+          input.review.operation == "UPDATE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "transit"
+          key := engine.keys[k]
+          key.keyConfig
+          old_key := old_transit_key(input.review.oldObject, i, j, key.name)
+          old_key.keyConfig
+          key.keyConfig.derived != old_key.keyConfig.derived
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].keys[%d].keyConfig.derived cannot be changed after key '%v' is provisioned.", [i, j, k, key.name])
+        }
+
+        violation[{"msg": msg}] {
+          input.review.operation == "UPDATE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "transit"
+          key := engine.keys[k]
+          key.keyConfig
+          old_key := old_transit_key(input.review.oldObject, i, j, key.name)
+          old_key.keyConfig
+          key.keyConfig.convergentEncryption != old_key.keyConfig.convergentEncryption
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].keys[%d].keyConfig.convergentEncryption cannot be changed after key '%v' is provisioned.", [i, j, k, key.name])
+        }
+
+        # minDecryptionVersion must be >= 1 when set.
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "transit"
+          key := engine.keys[k]
+          key.keyConfig
+          key.keyConfig.minDecryptionVersion
+          key.keyConfig.minDecryptionVersion < 1
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].keys[%d].keyConfig.minDecryptionVersion must be >= 1.", [i, j, k])
+        }
+
+        # minEncryptionVersion: 0 means "latest" in OpenBao; otherwise must be >= minDecryptionVersion.
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "transit"
+          key := engine.keys[k]
+          key.keyConfig
+          key.keyConfig.minEncryptionVersion
+          key.keyConfig.minEncryptionVersion != 0
+          key.keyConfig.minDecryptionVersion
+          key.keyConfig.minEncryptionVersion < key.keyConfig.minDecryptionVersion
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].keys[%d].keyConfig.minEncryptionVersion must be 0 (latest) or >= minDecryptionVersion.", [i, j, k])
+        }
+
+        # autoRotationPeriod: "0" disables; otherwise a single Go-style unit — Ns, Nm, Nh, or Nd
+        # (no combinations like 1h30m; no y/w/etc). OpenBao requires >= 1h when enabled.
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "transit"
+          key := engine.keys[k]
+          key.keyConfig
+          period := key.keyConfig.autoRotationPeriod
+          period != ""
+          not re_match("^(0|[1-9][0-9]*(s|m|h|d))$", period)
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].keys[%d].keyConfig.autoRotationPeriod '%v' is invalid. Use \"0\" to disable, or a single duration with unit s, m, h, or d (e.g. \"3600s\", \"60m\", \"1h\", \"7d\"). Combinations and other units are not allowed.", [i, j, k, period])
+        }
+
+        # Seconds enabled but shorter than 1 hour (< 3600s).
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "transit"
+          key := engine.keys[k]
+          key.keyConfig
+          period := key.keyConfig.autoRotationPeriod
+          re_match("^[1-9][0-9]*s$", period)
+          re_match("^([1-9]|[1-9][0-9]|[1-9][0-9]{2}|[12][0-9]{3}|3[0-5][0-9]{2})s$", period)
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].keys[%d].keyConfig.autoRotationPeriod '%v' must be at least 1 hour (3600s) when using seconds.", [i, j, k, period])
+        }
+
+        # Minutes enabled but shorter than 1 hour (< 60m).
+        violation[{"msg": msg}] {
+          input.review.operation != "DELETE"
+          engine := input.review.object.spec.memberships[i].engines[j]
+          engine.type == "transit"
+          key := engine.keys[k]
+          key.keyConfig
+          period := key.keyConfig.autoRotationPeriod
+          re_match("^([1-9]|[1-5][0-9])m$", period)
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].keys[%d].keyConfig.autoRotationPeriod '%v' must be at least 1 hour (60m) when using minutes.", [i, j, k, period])
+        }
+
+        # <------- HELPER FUNCTIONS --------->
+
+        old_transit_key(old, mi, ei, keyName) = key {
+          old.spec.memberships[mi].engines[ei].type == "transit"
+          some idx
+          key := old.spec.memberships[mi].engines[ei].keys[idx]
+          key.name == keyName
+        }
+
+        # ------- Memebership Name validation functions ----------
+        is_valid_membership_name(m, i) = msg {
+          not m.name
+          msg := sprintf("Required Field: 'memberships[%d].name' is missing.", [i])
+        }
+
+        # User memberships (type omitted defaults to user) must be a valid email; any domain is allowed.
+        is_user_membership(m) {
+          not m.type
+        }
+
+        is_user_membership(m) {
+          m.type == "user"
+        }
+
+        # ------- Memebership Type validation functions ----------
+        is_valid_membership_type(m, i) = msg {
+          not m.type
+          msg := sprintf("Required Field: 'memberships[%d].type' is missing.", [i])
+        }
+
+        is_valid_membership_type(m, i) = msg {
+          m.type
+          valid_types := input.parameters.allowed_membership_types
+          not count({type | type := valid_types[_]; type == m.type}) > 0
+          msg := sprintf("Invalid Value: memberships[%d].type value '%v' is incorrect. Expected one of: %v", [i, m.type, valid_types])
+        }
+
+        # ------- Engine Type validation functions ----------
+        is_valid_engine_type(e, i, j) = msg {
+          not e.type
+          msg := sprintf("Required Field: 'memberships[%d].engines[%d].type' is missing.", [i, j])
+        }
+
+        is_valid_engine_type(e, i, j) = msg {
+          e.type
+          valid_types := input.parameters.allowed_engine_types
+          not count({type | type := valid_types[_]; type == e.type}) > 0
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].type value '%v' is incorrect. Expected one of: %v", [i, j, e.type, valid_types])
+        }
+
+        # ------- Engine Path Name validation functions ----------
+        is_valid_engine_path_name(path, i, j, k) = msg {
+          not path.name
+          msg := sprintf("Required Field: 'memberships[%d].engines[%d].paths[%d].name' is missing.", [i, j, k])
+        }
+
+        is_valid_engine_path_name(path, i, j, k) = msg {
+          path.name
+          # alphanumeric and special symbol '_' only
+          pattern := "^[a-zA-Z0-9_]+$"
+          not re_match(pattern, path.name)
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].paths[%d].name value '%v' is invalid. Allowed: letters, numbers, and underscores. Not allowed: hyphens or other special characters.", [i, j, k, path.name])
+        }
+
+        is_valid_engine_path_name(path, i, j, k) = msg {
+          path.name
+          pattern := "^[a-zA-Z0-9_]+$"
+          re_match(pattern, path.name)
+          name := input.review.object.metadata.name
+          path.name == name
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].paths[%d].name value '%v' is incorrect. Path name cannot be the same as CR name.", [i, j, k, path.name])
+        }
+
+        is_valid_engine_path_name(path, i, j, k) = msg {
+          path.name
+          pattern := "^[a-zA-Z0-9_]+$"
+          re_match(pattern, path.name)
+          name := input.review.object.metadata.name
+          disallowed_names := ["sys", "identity", "cubbyhole"]
+          disallowed_names[_] == path.name
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].paths[%d].name value '%v' is not allowed. Reserved names %v.", [i, j, k, path.name, disallowed_names])
+        }
+
+        # ------- Engine Path Verbs validation functions ----------
+        is_valid_engine_path_verbs(path, i, j, k) = msg {
+          not path.verbs
+          msg := sprintf("Required Field: 'memberships[%d].engines[%d].paths[%d].verbs' is missing.", [i, j, k])
+        }
+
+        is_valid_engine_path_verbs(path, i, j, k) = msg {
+          path.verbs
+          required_verbs := {v | v := input.parameters.required_path_verbs[_]}
+          provided_verbs := {v | v := path.verbs[_]}
+          missing := required_verbs - provided_verbs
+          count(missing) > 0
+          missing_str := concat(", ", missing)
+          msg := sprintf("Invalid Value: 'verbs' at memberships[%d].engines[%d].paths[%d] is incomplete. Missing: [%s]", [i, j, k, missing_str])
+        }
+
+        # ------- Transit Key Name validation functions ----------
+        is_valid_transit_key_name(key, i, j, k) = msg {
+          not key.name
+          msg := sprintf("Required Field: 'memberships[%d].engines[%d].keys[%d].name' is missing.", [i, j, k])
+        }
+
+        is_valid_transit_key_name(key, i, j, k) = msg {
+          key.name
+          # Letters, numbers, underscores, hyphens. Key name is a URL path segment
+          # (/transit/keys/:name) — do not allow '/', spaces, or other special characters.
+          pattern := "^[a-zA-Z0-9_-]+$"
+          not re_match(pattern, key.name)
+          msg := sprintf("Invalid Value: memberships[%d].engines[%d].keys[%d].name value '%v' is invalid. Allowed: letters, numbers, underscores, and hyphens (e.g. my-key). Not allowed: spaces, slashes, or other special characters.", [i, j, k, key.name])
+        }
+
+---
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: TCLOpenbaoNamespaceValidator
+metadata:
+  name: tcl-openbao-namespace-validator
+spec:
+  enforcementAction: deny
+  match:
+    kinds:
+      - apiGroups: ["paas.example.com"]
+        kinds: ["OpenBaoNamespace"]
+  parameters:
+    allowed_membership_types:
+      - "user"
+    allowed_engine_types:
+      - "kv"
+      - "transit"
+    required_path_verbs:
+      - "READ"
+      - "LIST"
+      - "CREATE"
+      - "UPDATE"
+      - "DELETE"
+    allowed_transit_key_types:
+      - "aes128-gcm96"
+      - "aes256-gcm96"
+      - "chacha20-poly1305"
+      - "ed25519"
+      - "ecdsa-p256"
+      - "ecdsa-p384"
+      - "ecdsa-p521"
+      - "rsa-2048"
+      - "rsa-3072"
+      - "rsa-4096"

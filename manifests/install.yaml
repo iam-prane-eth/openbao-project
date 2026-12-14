@@ -1,0 +1,151 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: openbao-automation-sa
+  namespace: serverless
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: openbao-automation-role
+rules:
+  - apiGroups: ["paas.example.com"]
+    resources: ["openbaonamespaces"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["paas.example.com"]
+    resources: ["openbaonamespaces/status"]
+    verbs: ["update", "patch"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get","delete","create","update"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "update", "delete"]
+  - apiGroups: ["example.com"]
+    resources: ["tclgrafanarbacs"]
+    verbs: ["get", "update", "delete", "create","list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: openbao-automation-rb
+subjects:
+  - kind: ServiceAccount
+    name: openbao-automation-sa
+    namespace: serverless
+roleRef:
+  kind: ClusterRole
+  name: openbao-automation-role
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: openbao-project-secret
+  namespace: serverless
+type: Opaque
+stringData:
+  openbaoURL: "https://openbao.mycluster.example.com"
+  token: "" # only available when the instance is initialised for the very first time
+  ingressVIP: ""
+  logLevel: "info"
+  openbaoService: "openbao-active" # OpenBao Service name (Grafana dashboards + VirtualService destination)
+  openbaoServiceNamespace: "vks-openbao" # namespace of openbaoService in destination cluster
+  istioVersion: "1.26.2" # IstioPaaS spec.istioVersion (required for per-tenant routing)
+  destClusterName: ""
+  destClusterNamespace: ""
+---
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: openbao-project
+  namespace: serverless
+spec:
+  template:
+    metadata:
+      creationTimestamp: null
+    spec:
+      containerConcurrency: 0
+      containers:
+      - env:
+        - name: OTEL_COLLECTOR_ENDPOINT
+          value: otel-collector.opentelemetry-operator-system.svc.cluster.local:4317
+        - name: OPENBAO_CONFIG_DIR
+          value: /var/run/secrets/openbao
+        image: "registry.internal.example.com/iks/openbao-project:v0.4"
+        name: user-container
+        readinessProbe:
+          successThreshold: 1
+          tcpSocket:
+            port: 0
+        resources:
+          limits:
+            cpu: 50m
+            memory: 100Mi
+          requests:
+            cpu: 20m
+            memory: 50Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          runAsNonRoot: true
+          runAsUser: 65532
+          runAsGroup: 65532
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: openbao-config
+          mountPath: /var/run/secrets/openbao
+          readOnly: true
+      enableServiceLinks: false
+      hostAliases:
+      - hostnames:
+        - vaultx-punesp1.cloudservices.example.com
+        ip: 100.88.146.41
+      serviceAccountName: openbao-automation-sa
+      timeoutSeconds: 300
+      volumes:
+      - name: openbao-config
+        secret:
+          secretName: openbao-project-secret
+---
+apiVersion: metacontroller.k8s.io/v1alpha1
+kind: DecoratorController
+metadata:
+  name: openbao-project
+  labels:
+    minitcluster: "true"
+spec:
+  resyncPeriodSeconds: 86400
+  resources:
+  - apiVersion: paas.example.com/v1alpha1
+    resource: openbaonamespaces
+    ignoreStatusChanges: true
+  hooks:
+    sync:
+      webhook:
+        timeout: 120s
+        url: http://openbao-project.serverless.svc.cluster.local/sync
+    finalize:
+      webhook:
+        url: http://openbao-project.serverless.svc.cluster.local/finalize
+---
+# Every 7 days (Sunday 00:00 UTC): bulk-rotate catalyst/TCX tokens (period 720h).
+# Sink always returns HTTP 200 so PingSource does not retry the whole OPNS list.
+apiVersion: sources.knative.dev/v1
+kind: PingSource
+metadata:
+  name: openbao-project-tcx-rotate
+  namespace: serverless
+  labels:
+    app: openbao-project
+    minitcluster: "true"
+spec:
+  schedule: "0 0 * * 0"
+  contentType: "application/json"
+  data: "{}"
+  sink:
+    uri: http://openbao-project.serverless.svc.cluster.local/sync?rotate-tcx-token=true
+---

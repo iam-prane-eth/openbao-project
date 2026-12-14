@@ -1,0 +1,142 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openbao-project-dashboard-template
+  namespace: metacontroller
+data:
+  labels: |
+    tcl-dashboard: "true"
+    folder: "Vaultx-$OPENBAO_NAMESPACE"
+  template: |+
+    {
+        "title": "Vaultx Secret Manager - $OPENBAO_NAMESPACE",
+        "uid": "$UUID",
+        "schemaVersion": 39,
+        "version": 1,
+        "refresh": "30s",
+        "description": "OpenBao KV / Secret Manager metrics for $OPENBAO_NAMESPACE",
+        "editable": true,
+        "graphTooltip": 1,
+        "panels": [
+            {
+                "type": "stat",
+                "title": "Total Secrets",
+                "gridPos": {"h": 4, "w": 8, "x": 0, "y": 0},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}},
+                "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "graphMode": "none", "colorMode": "value"},
+                "targets": [
+                    {
+                        "expr": "sum(vault_secret_kv_count{exported_namespace=\"$OPENBAO_NAMESPACE\",service=\"$OPENBAO_SERVICE\",mount_point!=\"transit-metadata/\"}) or on() vector(0)",
+                        "refId": "A"
+                    }
+                ]
+            },
+            {
+                "type": "stat",
+                "title": "Operations (Last 24h)",
+                "gridPos": {"h": 4, "w": 8, "x": 8, "y": 0},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}},
+                "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "graphMode": "none", "colorMode": "value"},
+                "targets": [
+                    {
+                        "expr": "sum(sum_over_time({__name__=\"vaultx:secretmanager_api_hits:$OPENBAO_NAMESPACE_${mountpoint}:delta1h\"}[24h])) or on() vector(0)",
+                        "refId": "A"
+                    }
+                ]
+            },
+            {
+                "type": "stat",
+                "title": "Operations (selected range)",
+                "gridPos": {"h": 4, "w": 8, "x": 16, "y": 0},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}},
+                "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "graphMode": "none", "colorMode": "value"},
+                "targets": [
+                    {
+                        "expr": "sum(sum_over_time({__name__=\"vaultx:billing_apihits:$OPENBAO_NAMESPACE_${mountpoint}:delta10s\"}[$__range])) or on() vector(0)",
+                        "refId": "A"
+                    }
+                ]
+            },
+
+            {
+                "type": "timeseries",
+                "title": "Ops over time",
+                "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "fieldConfig": {
+                    "defaults": {
+                        "unit": "short",
+                        "min": 0,
+                        "custom": {"drawStyle": "bars", "fillOpacity": 50, "showPoints": "never", "spanNulls": false}
+                    }
+                },
+                "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}},
+                "targets": [
+                    {
+                        "expr": "sum(sum_over_time({__name__=\"vaultx:billing_apihits:$OPENBAO_NAMESPACE_${mountpoint}:delta10s\"}[$__interval]))",
+                        "legendFormat": "API hits",
+                        "refId": "A"
+                    }
+                ]
+            },
+            {
+                "type": "timeseries",
+                "title": "Avg latency (ms)",
+                "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "fieldConfig": {
+                    "defaults": {
+                        "unit": "ms",
+                        "min": 0,
+                        "custom": {"drawStyle": "line", "lineInterpolation": "stepAfter", "fillOpacity": 10, "showPoints": "auto", "spanNulls": false}
+                    }
+                },
+                "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}},
+                "targets": [
+                    {
+                        "expr": "sum(vault_route_create_$OPENBAO_NAMESPACE_${mountpoint}__sum{service=\"$OPENBAO_SERVICE\"}) / sum(vault_route_create_$OPENBAO_NAMESPACE_${mountpoint}__count{service=\"$OPENBAO_SERVICE\"})",
+                        "legendFormat": "Create",
+                        "refId": "A"
+                    },
+                    {
+                        "expr": "sum(vault_route_read_$OPENBAO_NAMESPACE_${mountpoint}__sum{service=\"$OPENBAO_SERVICE\"}) / sum(vault_route_read_$OPENBAO_NAMESPACE_${mountpoint}__count{service=\"$OPENBAO_SERVICE\"})",
+                        "legendFormat": "Read",
+                        "refId": "B"
+                    },
+                    {
+                        "expr": "sum(vault_route_update_$OPENBAO_NAMESPACE_${mountpoint}__sum{service=\"$OPENBAO_SERVICE\"}) / sum(vault_route_update_$OPENBAO_NAMESPACE_${mountpoint}__count{service=\"$OPENBAO_SERVICE\"})",
+                        "legendFormat": "Update",
+                        "refId": "C"
+                    },
+                    {
+                        "expr": "sum(vault_route_delete_$OPENBAO_NAMESPACE_${mountpoint}__sum{service=\"$OPENBAO_SERVICE\"}) / sum(vault_route_delete_$OPENBAO_NAMESPACE_${mountpoint}__count{service=\"$OPENBAO_SERVICE\"})",
+                        "legendFormat": "Delete",
+                        "refId": "D"
+                    }
+                ]
+            }
+        ],
+        "templating": {
+            "list": [
+                {
+                    "datasource": {"type": "prometheus", "uid": "prometheus"},
+                    "definition": "label_values(vault_secret_kv_count{exported_namespace=\"$OPENBAO_NAMESPACE\",service=\"$OPENBAO_SERVICE\",mount_point!=\"transit-metadata/\"}, mount_point)",
+                    "includeAll": false,
+                    "label": "Mount Point",
+                    "multi": false,
+                    "name": "mountpoint",
+                    "query": "label_values(vault_secret_kv_count{exported_namespace=\"$OPENBAO_NAMESPACE\",service=\"$OPENBAO_SERVICE\",mount_point!=\"transit-metadata/\"}, mount_point)",
+                    "refresh": 2,
+                    "regex": "/(.*)//",
+                    "sort": 1,
+                    "type": "query"
+                }
+            ]
+        },
+        "time": {"from": "now-6h", "to": "now"},
+        "timezone": "",
+        "tags": ["Vaultx", "kv", "secret-manager"]
+    }

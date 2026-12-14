@@ -1,0 +1,375 @@
+apiVersion: v1
+data:
+  vaultx-kms-central.json: |-
+    {
+        "title": "Vaultx KMS (Central)",
+        "uid": "vaultx-kms-central",
+        "timezone": "browser",
+        "schemaVersion": 39,
+        "version": 2,
+        "refresh": "30s",
+        "templating": {
+            "list": [
+                {
+                    "current": {},
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "definition": "label_values(openbao_transit_requests_total{exported_job=\"openbao-audit-receiver\"}, exported_namespace)",
+                    "hide": 0,
+                    "includeAll": false,
+                    "label": "Vault Namespace:",
+                    "multi": false,
+                    "name": "vault_namespace",
+                    "options": [],
+                    "query": "label_values(openbao_transit_requests_total{exported_job=\"openbao-audit-receiver\"}, exported_namespace)",
+                    "refresh": 2,
+                    "skipUrlSync": false,
+                    "sort": 1,
+                    "type": "query"
+                }
+            ]
+        },
+        "panels": [
+            {
+                "type": "stat",
+                "title": "Total Keys",
+                "gridPos": {"h": 4, "w": 8, "x": 0, "y": 0},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "fieldConfig": {
+                    "defaults": {
+                        "unit": "short",
+                        "decimals": 0
+                    }
+                },
+                "options": {
+                    "reduceOptions": {"calcs": ["lastNotNull"]},
+                    "graphMode": "none",
+                    "colorMode": "value"
+                },
+                "targets": [
+                    {
+                        "expr": "count(count by (key) (openbao_transit_responses_total{exported_job=\"openbao-audit-receiver\",exported_namespace=\"$vault_namespace\", key!=\"\", key!=\"wrapped\"})) or on() vector(0)",
+                        "legendFormat": "Keys",
+                        "refId": "A"
+                    }
+                ]
+            },
+            {
+                "type": "stat",
+                "title": "API hits (selected range)",
+                "gridPos": {"h": 4, "w": 8, "x": 8, "y": 0},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "fieldConfig": {
+                    "defaults": {
+                        "unit": "short",
+                        "decimals": 0
+                    }
+                },
+                "options": {
+                    "reduceOptions": {"calcs": ["lastNotNull"]},
+                    "graphMode": "none",
+                    "colorMode": "value"
+                },
+                "targets": [
+                    {
+                        "expr": "sum(sum_over_time({__name__=\"vaultx:kms_api_hits:$vault_namespace:delta1h\"}[$__range])) or on() vector(0)",
+                        "refId": "A"
+                    }
+                ]
+            },
+            {
+                "type": "stat",
+                "title": "Success Rate %",
+                "gridPos": {"h": 4, "w": 8, "x": 16, "y": 0},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "fieldConfig": {
+                    "defaults": {
+                        "unit": "percent",
+                        "decimals": 1,
+                        "thresholds": {
+                            "mode": "absolute",
+                            "steps": [
+                                {"color": "red", "value": null},
+                                {"color": "yellow", "value": 90},
+                                {"color": "green", "value": 99}
+                            ]
+                        }
+                    }
+                },
+                "options": {
+                    "reduceOptions": {"calcs": ["lastNotNull"]},
+                    "graphMode": "none",
+                    "colorMode": "value"
+                },
+                "targets": [
+                    {
+                        "expr": "clamp_max(100 * (sum(increase(openbao_transit_responses_total{exported_job=\"openbao-audit-receiver\",exported_namespace=\"$vault_namespace\", operation!=\"keys\"}[$__range])) or vector(0)) / clamp_min((sum(increase(openbao_transit_requests_total{exported_job=\"openbao-audit-receiver\",exported_namespace=\"$vault_namespace\", operation!=\"keys\"}[$__range])) or vector(0)), 1), 100)",
+                        "refId": "A"
+                    }
+                ]
+            },
+
+            {
+                "type": "timeseries",
+                "title": "Throughput by Operation Type",
+                "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "targets": [
+                    {
+                        "expr": "sum by (operation)(rate(openbao_transit_requests_total{exported_job=\"openbao-audit-receiver\",exported_namespace=\"$vault_namespace\", operation!=\"keys\"}[$__rate_interval]))",
+                        "legendFormat": "{{operation}}",
+                        "refId": "A"
+                    }
+                ]
+            },
+
+            {
+                "type": "timeseries",
+                "title": "Throughput by Key",
+                "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "targets": [
+                    {
+                        "expr": "sum by (key)(rate(openbao_transit_requests_total{exported_job=\"openbao-audit-receiver\",exported_namespace=\"$vault_namespace\", key!=\"\", key!=\"wrapped\", operation!=\"keys\"}[$__rate_interval]))",
+                        "legendFormat": "{{key}}",
+                        "refId": "A"
+                    }
+                ]
+            },
+
+            {
+                "type": "timeseries",
+                "title": "Datakey Requests (Last 24h)",
+                "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "targets": [
+                    {
+                        "expr": "sum by (type)(increase(openbao_transit_datakey_responses_total{exported_job=\"openbao-audit-receiver\",exported_namespace=\"$vault_namespace\"}[24h]))",
+                        "legendFormat": "{{type}}",
+                        "refId": "A"
+                    }
+                ]
+            },
+
+            {
+                "type": "table",
+                "title": "Top Transit Keys (Last 24h)",
+                "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "targets": [
+                    {
+                        "expr": "topk(20, sum by (exported_namespace, key)(floor(increase(openbao_transit_responses_total{exported_job=\"openbao-audit-receiver\",exported_namespace=\"$vault_namespace\", key!=\"\", key!=\"wrapped\", operation!=\"keys\"}[24h]))))",
+                        "format": "table",
+                        "instant": true,
+                        "refId": "A"
+                    }
+                ],
+                "transformations": [
+                    {
+                        "id": "organize",
+                        "options": {
+                            "excludeByName": {"Time": true},
+                            "renameByName": {
+                                "exported_namespace": "Namespace",
+                                "key": "Key",
+                                "Value": "Ops (24h)"
+                            }
+                        }
+                    },
+                    {
+                        "id": "sortBy",
+                        "options": {
+                            "fields": [{"desc": true, "displayName": "Ops (24h)"}]
+                        }
+                    }
+                ]
+            },
+
+            {
+                "type": "table",
+                "title": "Weekly Usage by Namespace (Last 7d)",
+                "gridPos": {"h": 8, "w": 12, "x": 0, "y": 20},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "targets": [
+                    {
+                        "expr": "sum by (exported_namespace)(floor(increase(openbao_transit_requests_total{exported_job=\"openbao-audit-receiver\",exported_namespace=\"$vault_namespace\", operation!=\"keys\"}[7d])))",
+                        "format": "table",
+                        "instant": true,
+                        "refId": "A"
+                    }
+                ],
+                "transformations": [
+                    {
+                        "id": "organize",
+                        "options": {
+                            "excludeByName": {"Time": true},
+                            "renameByName": {
+                                "exported_namespace": "Namespace",
+                                "Value": "Operations (7d)"
+                            }
+                        }
+                    }
+                ]
+            },
+
+            {
+                "type": "table",
+                "title": "Weekly Usage by Operation (Last 7d)",
+                "gridPos": {"h": 8, "w": 12, "x": 12, "y": 20},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "targets": [
+                    {
+                        "expr": "sum by (operation)(floor(increase(openbao_transit_requests_total{exported_job=\"openbao-audit-receiver\",exported_namespace=\"$vault_namespace\", operation!=\"keys\"}[7d])))",
+                        "format": "table",
+                        "instant": true,
+                        "refId": "A"
+                    }
+                ],
+                "transformations": [
+                    {
+                        "id": "organize",
+                        "options": {
+                            "excludeByName": {"Time": true},
+                            "renameByName": {
+                                "operation": "Operation",
+                                "Value": "Operations (7d)"
+                            }
+                        }
+                    }
+                ]
+            },
+
+            {
+                "type": "barchart",
+                "title": "Transit Key Latest Version",
+                "gridPos": {"h": 8, "w": 12, "x": 0, "y": 28},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "fieldConfig": {
+                    "defaults": {
+                        "unit": "short",
+                        "decimals": 0,
+                        "min": 0,
+                        "custom": {
+                            "axisPlacement": "auto",
+                            "fillOpacity": 80,
+                            "gradientMode": "none",
+                            "lineWidth": 1
+                        }
+                    }
+                },
+                "options": {
+                    "orientation": "horizontal",
+                    "xTickLabelRotation": 0,
+                    "showValue": "always",
+                    "stacking": "none",
+                    "barWidth": 0.8,
+                    "groupWidth": 0.7,
+                    "legend": {
+                        "calcs": [],
+                        "displayMode": "list",
+                        "placement": "bottom",
+                        "showLegend": false
+                    },
+                    "tooltip": {"mode": "single", "sort": "none"}
+                },
+                "targets": [
+                    {
+                        "expr": "count by (key, latest_version) (openbao_transit_responses_total{exported_job=\"openbao-audit-receiver\",exported_namespace=\"$vault_namespace\", key!=\"\", operation!=\"keys\", latest_version!=\"\"})",
+                        "format": "table",
+                        "instant": true,
+                        "refId": "A"
+                    }
+                ],
+                "transformations": [
+                    {
+                        "id": "organize",
+                        "options": {
+                            "excludeByName": {
+                                "Time": true,
+                                "Time #A": true,
+                                "Value": true,
+                                "Value #A": true
+                            },
+                            "renameByName": {
+                                "key": "Key",
+                                "latest_version": "Version"
+                            }
+                        }
+                    },
+                    {
+                        "id": "convertFieldType",
+                        "options": {
+                            "conversions": [
+                                {"targetField": "Version", "destinationType": "number"}
+                            ]
+                        }
+                    },
+                    {
+                        "id": "groupBy",
+                        "options": {
+                            "fields": {
+                                "Key": {
+                                    "aggregations": [],
+                                    "operation": "groupby"
+                                },
+                                "Version": {
+                                    "aggregations": ["max"],
+                                    "operation": "aggregate"
+                                }
+                            }
+                        }
+                    }
+                ]
+            },
+
+            {
+                "type": "table",
+                "title": "Keys by Type",
+                "gridPos": {"h": 8, "w": 12, "x": 12, "y": 28},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "targets": [
+                    {
+                        "expr": "count by (key, key_type) (openbao_transit_responses_total{exported_job=\"openbao-audit-receiver\",exported_namespace=\"$vault_namespace\", key!=\"\", key_type!=\"\", operation!=\"keys\"})",
+                        "format": "table",
+                        "instant": true,
+                        "refId": "A"
+                    }
+                ],
+                "transformations": [
+                    {
+                        "id": "organize",
+                        "options": {
+                            "excludeByName": {
+                                "Time": true,
+                                "Time #A": true,
+                                "Value": true,
+                                "Value #A": true
+                            },
+                            "renameByName": {
+                                "key": "Key",
+                                "key_type": "Key Type"
+                            }
+                        }
+                    },
+                    {
+                        "id": "sortBy",
+                        "options": {
+                            "fields": [{"desc": false, "displayName": "Key"}]
+                        }
+                    }
+                ]
+            }
+        ],
+        "editable": true,
+        "graphTooltip": 1,
+        "tags": ["Vaultx", "kms", "central"],
+        "time": {"from": "now-6h", "to": "now"}
+    }
+kind: ConfigMap
+metadata:
+  labels:
+    grafana_dashboard: "1"
+  name: vaultx-kms-central
+  namespace: tcl-monitoring

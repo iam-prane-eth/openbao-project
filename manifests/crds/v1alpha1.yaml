@@ -1,0 +1,204 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: openbaonamespaces.paas.example.com
+spec:
+  group: paas.example.com
+  names:
+    kind: OpenBaoNamespace
+    listKind: OpenBaoNamespaceList
+    plural: openbaonamespaces
+    shortNames:
+    - opns
+    singular: openbaonamespace
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    - jsonPath: .status.url
+      name: URL
+      type: string
+    - jsonPath: .status.status
+      name: Status
+      type: string
+    - jsonPath: .status.reason
+      name: Reason
+      priority: 1
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              externalIP:
+                type: string
+              memberships:
+                items:
+                  properties:
+                    engines:
+                      items:
+                        properties:
+                          keys:
+                            items:
+                              description: TransitKey declares a transit engine encryption
+                                key and optional creation-time config.
+                              properties:
+                                keyConfig:
+                                  description: |-
+                                    KeyConfig holds transit key settings managed by the controller.
+                                    keyType, derived, and convergentEncryption apply at creation only.
+                                    exportable, deletionAllowed, autoRotationPeriod, minEncryptionVersion, and
+                                    minDecryptionVersion are reconciled on existing keys. deletionAllowed defaults
+                                    to false when omitted; set true to allow controller hard-delete when the key
+                                    is removed from the CR.
+                                  properties:
+                                    autoRotationPeriod:
+                                      description: OpenBao duration string (e.g. "24h"). Use "0" to disable auto-rotation.
+                                      type: string
+                                    convergentEncryption:
+                                      description: |-
+                                        ConvergentEncryption enables deterministic encryption (same plaintext → same
+                                        ciphertext). Requires Derived to be true. Immutable after key creation.
+                                      type: boolean
+                                    deletionAllowed:
+                                      default: false
+                                      description: |-
+                                        Maps to OpenBao deletion_allowed (portal Allow deletion). Defaults to false.
+                                        Set true to allow the controller to hard-delete the key when it is removed
+                                        from the CR. Customers cannot hard-delete via API; onboard API-created keys
+                                        with deletionAllowed: true then remove them from the CR to delete.
+                                      type: boolean
+                                    derived:
+                                      description: Immutable after key creation.
+                                      type: boolean
+                                    exportable:
+                                      description: Enables key export in OpenBao. One-way — cannot be set back to false.
+                                      type: boolean
+                                    keyType:
+                                      description: KeyType is the cryptographic algorithm for the key. Immutable after key creation.
+                                      type: string
+                                    minDecryptionVersion:
+                                      type: integer
+                                    minEncryptionVersion:
+                                      type: integer
+                                  type: object
+                                name:
+                                  type: string
+                              required:
+                              - name
+                              type: object
+                            type: array
+                          paths:
+                            items:
+                              properties:
+                                name:
+                                  type: string
+                                verbs:
+                                  description: Verbs apply to kv engine paths only.
+                                    Defaults to full CRUD+list when omitted.
+                                  items:
+                                    type: string
+                                  type: array
+                              required:
+                              - name
+                              type: object
+                            type: array
+                          type:
+                            enum:
+                            - kv
+                            - transit
+                            type: string
+                        type: object
+                      type: array
+                    name:
+                      type: string
+                    type:
+                      default: user
+                      enum:
+                      - user
+                      - group
+                      type: string
+                  type: object
+                type: array
+              publicIP:
+                type: string
+            type: object
+          status:
+            properties:
+              catalystTokenSecretName:
+                description: Name of the catalyst/tcx token Secret on the destination tenant namespace (vaultx-tcx-token-<opns>)
+                type: string
+              customAPIsURL:
+                description: Public base URL for vaultx-api (DomainMapping host)
+                type: string
+              ingressVIP:
+                description: The VIP exposed for OpenBao
+                type: string
+              lastApplyTime:
+                description: Timestamp of last successful or attempted apply
+                format: date-time
+                type: string
+              memberships:
+                description: Per-membership status summary
+                items:
+                  description: Individual membership status
+                  properties:
+                    name:
+                      type: string
+                    oidcRoleName:
+                      type: string
+                    reason:
+                      type: string
+                    status:
+                      type: string
+                  type: object
+                type: array
+              observedGeneration:
+                format: int64
+                type: integer
+              reason:
+                description: |-
+                  Top-level failure reason for namespace-level operations (Steps 1, D, E, F, G).
+                  Not set for membership-level failures — see status.memberships[].reason for those.
+                type: string
+              status:
+                description: 'Example: Success / Failed / InProgress'
+                type: string
+              tenantNamespace:
+                description: Destination K8s namespace vaultx-<opns> (IstioPaaS / tcx Secret)
+                type: string
+              tokenMetadataConfigMapName:
+                description: Name of the vaultx-api token metadata ConfigMap in the destination tenant namespace (vaultx-<opns>-tokens)
+                type: string
+              url:
+                description: UI URL for OpenBao login for this namespace
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources: 
+      status: {}

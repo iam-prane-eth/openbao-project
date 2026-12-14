@@ -1,0 +1,41 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: openbao-automation-alerts
+  namespace: tcl-monitoring
+  labels:
+    release: kube-prometheus-stack
+spec:
+  groups:
+  - name: openbao-project.automation
+    rules:
+
+    - alert: OpenBaoProjectMembershipReconcileFailing
+      expr: |
+        sum by (openbao_namespace, membership) (
+          increase(openbao_project_membership_reconcile_errors_total[15m])
+        ) > 0
+      for: 5m
+      labels:
+        severity: warning
+        feature: caas_engineering
+      annotations:
+        summary: "OpenBao membership reconcile failing — {{ $labels.openbao_namespace }}/{{ $labels.membership }}"
+        description: |
+          Membership {{ $labels.membership }} in namespace {{ $labels.openbao_namespace }} failed automation
+          reconcile (policy, OIDC, KV, or transit). Check membership status in the CR and controller logs.
+
+    - alert: OpenBaoProjectReconcileRetryStorm
+      expr: |
+        sum by (openbao_namespace) (
+          rate(openbao_project_reconcile_errors_total[5m])
+        ) > 0.05
+      for: 10m
+      labels:
+        severity: critical
+        feature: caas_engineering
+      annotations:
+        summary: "OpenBao reconcile error rate high — {{ $labels.openbao_namespace }}"
+        description: |
+          Sustained reconcile failures (>0.05/s ≈ 3/min) for {{ $labels.openbao_namespace }}.
+          Likely a stuck Failed CR with continuous Knative retries. Fix the root cause and re-apply the CR.
